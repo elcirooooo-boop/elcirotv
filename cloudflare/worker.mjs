@@ -90,7 +90,7 @@ export async function normalizeCatalog(payload) {
 }
 
 async function feed(url) {
-  const response = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(8000), headers: {Accept: 'application/json'}});
+  const response = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(8000), headers: {Accept: 'application/json'}});
   if (!response.ok) throw Error('Feed unavailable');
   return response.json();
 }
