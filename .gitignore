@@ -3,3 +3,5 @@ config.php
 .env.*
 *.key
 .elciro-data*/
+
+/pages-dist/
