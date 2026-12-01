@@ -4,7 +4,7 @@ import {matchPath,matchFromPath,channelPath,channelFromPath,hasSharedSignal,shar
 import {matchSchedule,chronologicalEvents,scheduleDay,visibleAgendaEvents} from './schedule.js?v=20261112k';
 import {teamBadges,handleBadgeError} from './team-badges.js?v=20261127a';
 import {liveIndicator,updateLiveStatuses} from './live-status.js?v=20261127c';
-import {requestJSON,apiURL} from './api-client.js?v=20261107h';
+import {requestJSON} from './api-client.js?v=20261107h';
 
 document.addEventListener('error',handleBadgeError,true);
 const main=document.querySelector('#main');
@@ -13,23 +13,11 @@ const intro=(title,sub)=>`<section class="intro compact"><h1>${esc(title)}</h1><
 let playerFullscreen,stopSignalRecovery=()=>{};
 let updateMatchShare=()=>{};
 let refreshListing=()=>{},agendaLoading=false;
-let data,currentMatch='',reportedMatch='',tracking,counts=null,presenceQueue=Promise.resolve();
-const session=crypto.randomUUID();
-const phpAPI=document.querySelector('meta[name="api-runtime"]')?.content==='php';
+let data;
 const telegramBrowser=typeof window.TelegramWebviewProxy?.postEvent==='function'||/\bTelegram\b/i.test(navigator.userAgent);
-async function api(path,options){return requestJSON(path,options,{php:phpAPI});}
+async function api(path,options){return requestJSON(path,options);}
 function link(event){return matchPath(event,data.events);}
 function scheduleMarkup(event){return matchSchedule(event).map(part=>`<span class="schedule-zone"><span class="schedule-country">${esc(part.label)}</span><time datetime="${esc(event.startsAt)}">${esc(part.date)} · ${esc(part.time)}</time></span>`).join('');}
-function heartbeat(){
-  const match=currentMatch&&!document.hidden&&main.querySelector('#videoSection .video-frame iframe')?currentMatch:'';
-  if(!match&&!reportedMatch)return presenceQueue;
-  reportedMatch=match;
-  const payload={session,match,playing:Boolean(match)};
-  presenceQueue=presenceQueue.catch(()=>{}).then(()=>api('presence',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).catch(()=>{});
-  return presenceQueue;
-}
-function viewerLabel(id){return `<span class="viewer-count" data-viewers="${esc(id)}" title="Personas con la transmisión abierta, aproximadamente">${counts===null?'— viendo ahora':`${counts[id]||0} viendo ahora`}</span>`;}
-async function refreshViewers(){if(document.hidden)return;try{const result=await api('viewers');counts=result.counts;document.querySelectorAll('[data-viewers]').forEach(el=>{el.textContent=(counts[el.dataset.viewers]||0)+' viendo ahora';});}catch{counts=null;document.querySelectorAll('[data-viewers]').forEach(el=>{el.textContent='Conteo no disponible';});}}
 function navigate(href){history.pushState(null,'',href);render();window.scrollTo(0,0);}
 document.addEventListener('click',event=>{const a=event.target.closest('a');if(a&&a.origin===location.origin&&!a.hash&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&event.button===0){event.preventDefault();navigate(a.pathname+a.search);}});
 addEventListener('popstate',render);
@@ -95,7 +83,6 @@ function play(signal,{reveal=false,recoveryAttempt=false}={}){
   };
   if(!recoveryAttempt&&navigator.onLine)startupTimeout=setTimeout(retryOnce,20000);
   player.append(frame);
-  if(tracking&&currentMatch!==reportedMatch)void heartbeat().then(refreshViewers);
   reload.onclick=()=>play(signal);
   recovery.hidden=false;
   fullscreen.hidden=false;
@@ -118,7 +105,7 @@ function matchIntro(event){
 
 function chooser(event,signals){
   const heading=event?matchIntro(event):intro(signals[0]?.name||'Canal','Elige una señal para reproducir.');
-  main.innerHTML=`<a class="back-link" href="${event?'/':'/canales'}">← ${event?'Todos los partidos':'Todos los canales'}</a>${heading}${event?viewerLabel(event.id):''}<section id="videoSection" hidden><div class="video-wrap" hidden><div class="video-frame"></div></div><p id="signalStatus" class="signal-status" role="status"></p><div data-signal-recovery hidden><p class="signal-status">Si el vídeo se queda en negro o aparece un error, pulsa <strong>Recargar señal</strong>.</p><div class="status-actions"><button type="button">Recargar señal</button><a class="telegram-join player-telegram" href="https://t.me/elasdelfutbol" target="_blank" rel="noopener noreferrer"><img class="telegram-icon" src="/logos/telegram.svg" width="23" height="23" alt="">Unirme al canal de Telegram</a></div></div><button type="button" class="primary-button fullscreen-control" data-fullscreen hidden>Pantalla completa</button></section><section class="match-channels"><div class="section-heading"><h2>Canales disponibles</h2><span>${signals.length} opciones</span></div><p class="player-note">${data.provider==='futbolvivo'?'Selecciona una señal para verla aquí. Si alguna está bloqueada, prueba otra opción del partido.':"Selecciona el canal con el que quieres ver "+(event?'este partido':'la transmisión')+"."}</p>${signals.length?`<div class="channel-grid">${signalCards(signals)}</div>`:'<div class="empty"><h2>Señales por anunciar</h2><p>Vuelve a consultar la agenda más tarde.</p></div>'}</section>`;
+  main.innerHTML=`<a class="back-link" href="${event?'/':'/canales'}">← ${event?'Todos los partidos':'Todos los canales'}</a>${heading}<section id="videoSection" hidden><div class="video-wrap" hidden><div class="video-frame"></div></div><p id="signalStatus" class="signal-status" role="status"></p><div data-signal-recovery hidden><p class="signal-status">Si el vídeo se queda en negro o aparece un error, pulsa <strong>Recargar señal</strong>.</p><div class="status-actions"><button type="button">Recargar señal</button><a class="telegram-join player-telegram" href="https://t.me/elasdelfutbol" target="_blank" rel="noopener noreferrer"><img class="telegram-icon" src="/logos/telegram.svg" width="23" height="23" alt="">Unirme al canal de Telegram</a></div></div><button type="button" class="primary-button fullscreen-control" data-fullscreen hidden>Pantalla completa</button></section><section class="match-channels"><div class="section-heading"><h2>Canales disponibles</h2><span>${signals.length} opciones</span></div><p class="player-note">${data.provider==='futbolvivo'?'Selecciona una señal para verla aquí. Si alguna está bloqueada, prueba otra opción del partido.':"Selecciona el canal con el que quieres ver "+(event?'este partido':'la transmisión')+"."}</p>${signals.length?`<div class="channel-grid">${signalCards(signals)}</div>`:'<div class="empty"><h2>Señales por anunciar</h2><p>Vuelve a consultar la agenda más tarde.</p></div>'}</section>`;
   const section=main.querySelector('#videoSection');
   playerFullscreen=createPlayerFullscreen({section,button:section.querySelector('[data-fullscreen]')});
   if(telegramBrowser&&signals.length){
@@ -171,7 +158,7 @@ function fixtureCard(event){
       <h4>${esc(event.title)}</h4>
       ${liveIndicator(event)}
       <div class="fixture-time">${scheduleMarkup(event)}</div>
-      <div class="fixture-meta">${viewerLabel(event.id)}<span>${event.signals.length} ${event.signals.length===1?'canal':'canales'}</span></div>
+      <div class="fixture-meta"><span>${event.signals.length} ${event.signals.length===1?'canal':'canales'}</span></div>
     </div>
   </a>`;
 }
@@ -216,7 +203,6 @@ async function render(){
   playerFullscreen?.destroy();
   playerFullscreen=null;
   refreshListing=()=>{};
-  currentMatch='';
   updateMatchShare=()=>{};
   document.title='El Ciro · Deportes en directo';
   document.querySelectorAll('.main-nav a').forEach(a=>{if(a.pathname===location.pathname)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
@@ -226,7 +212,7 @@ async function render(){
     else if(location.pathname==='/canales')listing(true);
     else if(/^\/(p|partido)\//.test(location.pathname)){
       const event=matchFromPath(data.events,location.pathname);
-      if(!event)throw Error('Este partido ya no está publicado en la agenda de hoy.');currentMatch=event.id;chooser(event,event.signals);
+      if(!event)throw Error('Este partido ya no está publicado en la agenda de hoy.');chooser(event,event.signals);
       const requested=hasSharedSignal(location.search);
       if(requested){
         const signal=sharedSignal(event,location.search);
@@ -238,8 +224,6 @@ async function render(){
     }else if(/^\/(c|canal)\//.test(location.pathname)){
       const channel=channelFromPath(data.channels,location.pathname);if(!channel)throw Error('Este canal ya no está publicado.');chooser(null,[channel]);play(channel);
     }else throw Error('No encontramos esta página.');
-    void heartbeat().then(refreshViewers);
-    if(!tracking)tracking=setInterval(()=>{if(document.hidden)return;void heartbeat().then(refreshViewers);},30000);
   }catch(error){main.innerHTML=intro('Vuelve a intentarlo.',error.message)+'<a class="back-link" href="/">← Ver partidos</a><button id="reload" class="primary-button">Actualizar agenda</button>';main.querySelector('#reload').onclick=()=>{data=null;void render();};}
 }
 setInterval(()=>updateLiveStatuses(main),15000);
@@ -250,6 +234,5 @@ async function refreshAgenda(){
   finally{agendaLoading=false;if(data)refreshListing();}
 }
 setInterval(()=>void refreshAgenda(),60000);
-document.addEventListener('visibilitychange',()=>{updateLiveStatuses(main);void refreshAgenda();void heartbeat().then(refreshViewers);});
-addEventListener('pagehide',()=>{if(!reportedMatch)return;navigator.sendBeacon(apiURL('presence',phpAPI),new Blob([JSON.stringify({session,match:'',playing:false})],{type:'application/json'}));});
+document.addEventListener('visibilitychange',()=>{updateLiveStatuses(main);void refreshAgenda();});
 void render();

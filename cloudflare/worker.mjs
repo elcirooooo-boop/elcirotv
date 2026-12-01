@@ -2,7 +2,6 @@ const diaryURL = 'https://api.wqxag.com/diaries.json';
 const catalogURL = 'https://tvf90.com/status.json';
 const caracasDay = new Intl.DateTimeFormat('en-CA', {timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit'});
 const caracasTime = new Intl.DateTimeFormat('en-GB', {timeZone: 'America/Caracas', hour: '2-digit', minute: '2-digit'});
-const matchId = /^[a-f0-9]{24}$/;
 const playerPattern = /^https:\/\/tvf90\.com\/(?:online|1|2|3|5|hd|canal|plus1)\.php\?stream=([a-z0-9_-]{1,80})$/i;
 const canonicalPlayer = stream => 'https://tvf90.com/online.php?stream=' + stream;
 const rows = value => Array.isArray(value) ? value : Array.isArray(value?.data) ? value.data : [];
@@ -96,26 +95,38 @@ async function feed(url) {
   return response.json();
 }
 
-async function cached(db, key, ttl, load) {
-  const old = await db.prepare('SELECT body, updated FROM feed_cache WHERE key = ?').bind(key).first();
+async function cached(url, name, ttl, load) {
+  const cache = globalThis.caches?.default;
+  const key = new URL('/__elciro_cache/v1/' + name, url.origin);
+  let previous;
+  try {
+    previous = await (await cache?.match(key.href))?.json();
+  } catch {
+    // The feeds also work when the cache is unavailable.
+  }
   const now = Date.now();
-  if (old && now - old.updated < ttl) return {data: JSON.parse(old.body), updated: old.updated, stale: false};
+  if (previous && now - previous.updated < ttl) return previous;
   let data;
   try {
     data = await load();
   } catch {
-    return {data: old ? JSON.parse(old.body) : [], updated: old?.updated ?? now, stale: true};
+    return {data: previous?.data ?? [], updated: previous?.updated ?? now, stale: true};
   }
-  await db.prepare('INSERT INTO feed_cache VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body, updated = excluded.updated WHERE excluded.updated >= updated').bind(key, JSON.stringify(data), now).run();
-  return {data, updated: now, stale: false};
+  const result = {data, updated: now, stale: false};
+  try {
+    await cache?.put(key.href, Response.json(result, {headers: {'Cache-Control': 'public, max-age=1800'}}));
+  } catch {
+    // A cache write failure must not discard fresh data.
+  }
+  return result;
 }
 
-async function agenda(db) {
+async function agenda(url) {
   const now = new Date();
   const day = caracasDay.format(now);
   const [fixtures, catalog] = await Promise.all([
-    cached(db, 'fixtures', 90000, async () => ({day, events: await normalizeEvents(await feed(diaryURL), now)})),
-    cached(db, 'catalog', 600000, async () => normalizeCatalog(await feed(catalogURL))),
+    cached(url, 'fixtures/' + day, 90000, async () => ({day, events: await normalizeEvents(await feed(diaryURL), now)})),
+    cached(url, 'catalog', 600000, async () => normalizeCatalog(await feed(catalogURL))),
   ]);
   const events = fixtures.data.day === day && Date.now() - fixtures.updated < 1800000 ? fixtures.data.events : [];
   const channels = new Map(catalog.data.map(signal => [signal.id, signal]));
@@ -129,33 +140,10 @@ export default {
     const action = url.pathname === '/api.php' ? url.searchParams.get('a') : url.pathname.slice(5);
     if (url.pathname.startsWith('/stream/live/') || action === 'media') return json({error: 'La sesión anterior terminó. Actualiza la página.'}, 410);
     if (url.pathname !== '/api.php' && url.pathname !== '/api' && !url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
-    if (!['agenda', 'play', 'presence', 'viewers'].includes(action)) return json({error: 'Ruta no encontrada.'}, 404);
-    const method = action === 'presence' ? 'POST' : 'GET';
-    if (request.method !== method) return json({error: 'Método no permitido.'}, 405, {Allow: method});
-    if (method === 'POST' && request.headers.get('Origin') !== url.origin) return json({error: 'Origen no válido.'}, 403);
-    const db = env.ELCIRO_DB;
+    if (!['agenda', 'play'].includes(action)) return json({error: 'Ruta no encontrada.'}, 404);
+    if (request.method !== 'GET') return json({error: 'Método no permitido.'}, 405, {Allow: 'GET'});
     try {
-      if (action === 'viewers') {
-        const {results} = await db.prepare('SELECT match_id, COUNT(*) AS total FROM presence WHERE played_at > ? AND match_id != ? GROUP BY match_id').bind(Date.now() - 75000, '').all();
-        return json({counts: Object.fromEntries(results.map(row => [row.match_id, row.total]))});
-      }
-      if (action === 'presence') {
-        if (Number(request.headers.get('Content-Length')) > 2048) return json({error: 'Solicitud demasiado grande.'}, 413);
-        const body = await request.text();
-        if (body.length > 2048) return json({error: 'Solicitud demasiado grande.'}, 413);
-        let input;
-        try { input = JSON.parse(body); } catch { return json({error: 'Solicitud no válida.'}, 400); }
-        const {session, match = '', playing} = input ?? {};
-        if (typeof session !== 'string' || !/^[a-f0-9-]{36}$/.test(session)) return json({error: 'Sesión no válida.'}, 400);
-        if (match && (typeof match !== 'string' || !matchId.test(match) || !(await agenda(db)).events.some(event => event.id === match))) return json({error: 'Partido no válido.'}, 400);
-        const now = Date.now();
-        await db.batch([
-          db.prepare('DELETE FROM presence WHERE played_at <= ?').bind(now - 75000),
-          db.prepare('INSERT INTO presence VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET match_id = excluded.match_id, played_at = excluded.played_at WHERE excluded.played_at >= played_at').bind(session, playing === true ? match || '' : '', now),
-        ]);
-        return json({ok: true});
-      }
-      const data = await agenda(db);
+      const data = await agenda(url);
       if (action === 'agenda') return json(data);
       const signal = data.channels.find(channel => channel.id === url.searchParams.get('source'));
       return signal ? json({transport: 'external', url: signal.playerUrl, name: signal.name}) : json({error: 'Esta señal ya no está publicada. Actualiza la agenda.'}, 404);
